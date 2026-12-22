@@ -1,0 +1,13 @@
+*
+!*/
+!/.gitignore
+!/README.md
+!/test_review.py
+!/pmbench/*.py
+!/reference/**/*.py
+!/reference/prefix_worker.py
+**/__pycache__/
+**/.env*
+**/secrets/
+*.pem
+*.key

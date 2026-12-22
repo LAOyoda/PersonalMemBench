@@ -1,0 +1,71 @@
+"""Review excerpts. Deployment globals, run records and entry points omitted."""
+
+from pathlib import Path
+
+import os,sys,hashlib,json,subprocess,types,shutil
+
+def run(ctx):
+ D=ctx['D'];A=D.parent/'v22_32k_20261219'
+ # Reuse the tested tokenizer, BGE-M3 pipe and Neo4j environment with the pinned source.
+ z=(A/'neo22.py').read_text()
+ env=dict(__file__=str(D/'actor24.py'))
+ exec(z[:z.index('def call(obj):')],env)
+ s=env['s']
+ start=s.index(' schema_totals=')
+ end=s.index(' async def openone():')
+ s=s[:start]+""" async def native_call(key,w):
+  return rpc('invoke',inv=dict(key=key,source=w))
+"""+s[end:]
+ s=s.replace("m.namespace='tm_test'","m.namespace=ns").replace("model='mock',small_model='mock'","model=model,small_model=model").replace("GatewayOnly(mock,'mock','mock',","GatewayOnly(native_call,b,model,")
+ s=s[:s.index(' m=await openone()')]+"""
+ from transmem.memory import Topic
+ async def open_image(doc):
+  a=await openone()
+  if doc:
+   v=doc['state'];a.topics=[Topic(**t) for t in v['topics']]
+   a.events=v['events'];a.buffer=v['buffer'];a.created_transitions=v['transitions']
+  await a.graph.driver.execute_query('CALL db.awaitIndexes(60)')
+  return a
+ async def snap(a,h):return await snapshots.export(uri,ns,checkpoint(a),h)
+ async def rank(a,query):
+  anchors,transitions,paths=await a.retrieve(query)
+  return [[f"[{kind}; {'PAST' if rec.get('invalid_at') else 'CURRENT'}; {rec.get('valid_at') or 'time unknown'}] {rec['fact']}" for kind,records in [('FACT',anchors),('TRANSITION',transitions)] for rec in records]]
+ m=await open_image(None);active=None
+ try:
+  while True:
+   req=next_action()
+   if not req:break
+   doc=restored(req)
+   if doc and active!=req['prior']:
+    await m.graph.close()
+    # Only the private ephemeral Neo4j started inside this actor. Never operate on an existing DB.
+    assert uri=='bolt://127.0.0.1:'+str(port)
+    async with AsyncGraphDatabase.driver(uri,auth=None)as owned:
+     await owned.execute_query("MATCH (n) DETACH DELETE n")
+    await snapshots.restore(uri,doc,ns,req['prior'])
+    m=await open_image(doc)
+   chain=doc['receipts'] if doc else sha([])
+   state=await snap(m,chain)
+   if doc:assert H(state)==req['prior']
+   prior=H(state);idx=req['index']
+   if req['kind']=='read':
+    assert len(m.events)==idx
+    x=await rank(m,req['query']);assert H(await snap(m,chain))==prior
+    await m.graph.close();m=await open_image(doc)
+    y=await rank(m,req['query']);assert x==y and H(await snap(m,chain))==prior
+    rpc('rank',rows=x,cold=y,image=prior);active=prior;continue
+   if req['kind']=='write':
+    assert len(m.events)==idx-1 and req['event']['timestamp']
+    cc=m.client.client;cc.node=req['node'];cc.prior=prior;cc.rows=[]
+    await m.ingest(req['event'],idx-1)
+    chain=cc.proof();assert cc.rows and len(m.events)==idx
+    state=await snap(m,chain)
+   await m.graph.close();m=await open_image(state)
+   assert H(await snap(m,chain))==H(state)
+   active=H(state);record(state)
+ finally:await m.graph.close()
+"""+s[s.index('with tempfile.TemporaryDirectory(dir=work22)'):]
+ s=s[:s.index('  proof=asyncio.run(full(uri))')]+'  asyncio.run(full(uri))\n'
+ runner=z[z.index('def call(obj):'):].replace("str(D/'bge22.py')","str(A/'bge22.py')").replace("pipe=Pipe(),work22=D","pipe=Pipe(),work22=D,**inject")
+ inject={k:ctx[k]for k in ('rpc','next_action','restored','record','H','model','b','ns')}
+ exec(runner,dict(env,s=s,D=D,A=A,inject=inject))
